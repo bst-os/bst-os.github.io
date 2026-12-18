@@ -277,6 +277,7 @@ td input{padding:.4rem .5rem}
 .modal.wide{width:min(100%,720px)}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--pri);color:var(--on-pri);padding:.65rem 1rem;border-radius:10px;z-index:70;font-weight:600;max-width:calc(100% - 32px);text-align:center;font-size:.9rem}
 .toast.err{background:var(--bad);color:#fff}
+label.chk{display:flex;flex-direction:row;align-items:center;gap:.55rem;font-weight:500;font-size:.9rem;color:var(--text);cursor:pointer}
 .receipt{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8rem;background:var(--tile);border:1px dashed var(--line-2);padding:1rem;border-radius:8px;white-space:pre;overflow-x:auto}
 .upd{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:65;background:var(--pri);color:var(--on-pri);border-radius:12px;padding:.6rem .7rem .6rem 1rem;display:flex;gap:.8rem;align-items:center;font-weight:600}
 .upd .btn{background:var(--pay);color:var(--on-pay);border-color:var(--pay)}
@@ -301,7 +302,7 @@ const pinPass = p => "bst-" + p;
 const TZ = "Asia/Makassar";
 
 /* ---------- helpers ---------- */
-const $ = s => document.querySelector(s);
+const $ = (s, r = document) => r.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const rp = n => (Number(n) < 0 ? "−" : "") + "Rp" + Math.abs(Math.round(Number(n) || 0)).toLocaleString("id-ID");
@@ -339,6 +340,160 @@ function confirmBox(title, body, ok, onOk, opts = {}) {
   m.querySelector("#cfOk").onclick = async () => { const v = opts.input ? m.querySelector("#cfIn").value : null; closeModal(); try { await onOk(v); } catch (e) { toast(errMsg(e), true); } };
 }
 async function busy(btn, fn) { if (btn) btn.disabled = true; try { return await fn(); } catch (e) { toast(errMsg(e), true); } finally { if (btn) btn.disabled = false; } }
+
+/* ---------- printer nota (per perangkat) ---------- */
+const PR_DEF = {mode: "none", width: 58, auto: false, logo: true, cut: false, copies: 1, footer: "Terima kasih"};
+const PR = {cfg: {...PR_DEF, ...(() => { try { return JSON.parse(lsGet("bst_printer") || "{}"); } catch (e) { return {}; } })()}, dev: null, ch: null, logoBytes: null};
+const prSave = () => lsSet("bst_printer", JSON.stringify(PR.cfg));
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/i.test(navigator.userAgent);
+const hasBLE = !!navigator.bluetooth;
+const PR_MODES = {none: "Tidak pakai printer", ble: "Bluetooth langsung", rawbt: "Aplikasi RawBT (Android)", print: "Cetak lewat browser / AirPrint"};
+const BLE_SVC = ["000018f0-0000-1000-8000-00805f9b34fb", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+  "0000ff00-0000-1000-8000-00805f9b34fb", "0000ffe0-0000-1000-8000-00805f9b34fb", "0000fee7-0000-1000-8000-00805f9b34fb", "0000ae30-0000-1000-8000-00805f9b34fb", "0000ae00-0000-1000-8000-00805f9b34fb"];
+const prConnected = () => !!(PR.ch && PR.dev?.gatt?.connected);
+function prStatus() {
+  const c = PR.cfg;
+  if (c.mode === "none") return {t: "Printer belum diatur", cls: "idle"};
+  if (c.mode === "ble") return prConnected() ? {t: "Terhubung · " + (PR.dev.name || "printer"), cls: "ok"} : {t: (c.devName ? c.devName + " · " : "") + "belum tersambung", cls: "warn"};
+  return {t: PR_MODES[c.mode], cls: "ok"};
+}
+const ascii = s => String(s ?? "").replace(/[×✕]/g, "x").replace(/[−–—]/g, "-").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "");
+/* data nota: {no, time, otype, items:[{qty,name,subtotal}], total, method, paid, change, note, cashier} */
+function receiptData(sale, items) {
+  return {no: sale.sale_no, time: new Date(sale.created_at || Date.now()).toLocaleString("id-ID", {timeZone: TZ}), otype: sale.order_type, method: sale.payment_method,
+    items: items.map(i => ({qty: i.qty, name: i.name, subtotal: Number(i.subtotal ?? i.qty * i.price)})), total: Number(sale.total), paid: Number(sale.paid ?? sale.total),
+    change: Number(sale.change || 0), note: sale.note || "", cashier: staffName(sale.cashier_id) || S.me?.full_name || "", loc: locName(sale.location_id ?? S.loc), voided: sale.status === "void"};
+}
+function receiptLines(d, W) {
+  const o = S.settings.outlet || {}, R = n => rp(n).replace("−", "-"), L = "-".repeat(W);
+  const two = (a, b) => { a = ascii(a); b = ascii(b); return a.slice(0, W - b.length - 1).padEnd(W - b.length) + b; };
+  const wrap = s => { s = ascii(s); const out = []; while (s.length > W) { let i = s.lastIndexOf(" ", W); if (i < 8) i = W; out.push(s.slice(0, i)); s = s.slice(i).trimStart(); } if (s) out.push(s); return out; };
+  const head = [ascii(o.name || "Bubur Simpang Tiga").toUpperCase()], sub = [];
+  if (d.loc && d.loc !== "—") sub.push("Outlet " + ascii(d.loc)); if (o.address) sub.push(...wrap(o.address));
+  const meta = [two("No", d.no), two("Waktu", d.time), two("Kasir", d.cashier || "-"), two("Pesanan", d.otype === "take_away" ? "Bawa pulang" : "Makan di tempat")];
+  const body = [];
+  d.items.forEach(i => { const nm = `${i.qty} x ${ascii(i.name)}`, amt = R(i.subtotal);
+    if (nm.length + amt.length + 1 <= W) body.push(two(nm, amt)); else { body.push(...wrap(nm)); body.push(two("", amt)); }
+    if (i.qty > 1) body.push("    @ " + R(i.subtotal / i.qty)); });
+  const tot = [two("TOTAL", R(d.total))], pay = [two(d.method === "qris" ? "QRIS" : "TUNAI", R(d.paid))];
+  if (d.method !== "qris") pay.push(two("KEMBALI", R(d.change)));
+  const foot = [...(d.note ? wrap("Catatan: " + d.note) : []), ...(d.voided ? ["*** TRANSAKSI DIBATALKAN ***"] : [])];
+  return {W, L, head, sub, meta, body, tot, pay, foot, thanks: wrap(PR.cfg.footer || "Terima kasih")};
+}
+function receiptText(d, W = 32) {
+  const r = receiptLines(d, W), C = s => s.padStart(Math.floor((W + s.length) / 2));
+  return [...r.head.map(C), ...r.sub.map(C), r.L, ...r.meta, r.L, ...r.body, r.L, ...r.tot, ...r.pay, r.L, ...r.foot, ...r.thanks.map(C)].join("\n");
+}
+async function prLogo(widthDots) {
+  if (PR.logoBytes?.w === widthDots) return PR.logoBytes.bytes;
+  const img = new Image(); img.src = "assets/logo-print.png"; await img.decode();
+  const w = Math.floor(widthDots / 8) * 8, h = Math.round(img.height * w / img.width);
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h; const g = cv.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+  const px = g.getImageData(0, 0, w, h).data, bw = w / 8, out = new Uint8Array(8 + bw * h);
+  out.set([0x1d, 0x76, 0x30, 0, bw & 255, bw >> 8, h & 255, h >> 8]);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = (y * w + x) * 4; if (px[k] + px[k + 1] + px[k + 2] < 384) out[8 + y * bw + (x >> 3)] |= 0x80 >> (x & 7); }
+  PR.logoBytes = {w: widthDots, bytes: out}; return out;
+}
+async function escpos(d) {
+  const W = PR.cfg.width === 80 ? 48 : 32, r = receiptLines(d, W), enc = s => Array.from(ascii(s), c => c.charCodeAt(0)), b = [];
+  const put = (...x) => x.forEach(v => typeof v === "string" ? b.push(...enc(v)) : Array.isArray(v) || v instanceof Uint8Array ? b.push(...v) : b.push(v));
+  const ln = s => put(s, 0x0a), center = () => put(0x1b, 0x61, 1), left = () => put(0x1b, 0x61, 0), bold = on => put(0x1b, 0x45, on ? 1 : 0);
+  put(0x1b, 0x40, 0x1b, 0x74, 0); center();
+  if (PR.cfg.logo) { try { put(await prLogo(PR.cfg.width === 80 ? 256 : 192)); put(0x0a); } catch (e) {} }
+  bold(1); put(0x1d, 0x21, 0x01); r.head.forEach(ln); put(0x1d, 0x21, 0); bold(0); r.sub.forEach(ln);
+  left(); ln(r.L); r.meta.forEach(ln); ln(r.L); r.body.forEach(ln); ln(r.L);
+  bold(1); put(0x1d, 0x21, 0x01); r.tot.forEach(ln); put(0x1d, 0x21, 0); bold(0); r.pay.forEach(ln); ln(r.L);
+  r.foot.forEach(ln); center(); r.thanks.forEach(ln); put(0x1b, 0x64, 4);
+  if (PR.cfg.cut) put(0x1d, 0x56, 0x42, 0);
+  return new Uint8Array(b);
+}
+async function bleAttach(dev) {
+  const srv = dev.gatt.connected ? dev.gatt : await dev.gatt.connect();
+  let svcs = []; try { svcs = await srv.getPrimaryServices(); } catch (e) {}
+  for (const s of svcs) { let chs = []; try { chs = await s.getCharacteristics(); } catch (e) { continue; }
+    const c = chs.find(x => x.properties.writeWithoutResponse || x.properties.write); if (c) { PR.dev = dev; PR.ch = c;
+      dev.ongattserverdisconnected ||= () => { PR.ch = null; refreshPrBadge(); }; return c; } }
+  throw new Error("Printer tersambung tapi jalur cetaknya tidak dikenali. Coba mode RawBT atau Cetak lewat browser.");
+}
+async function bleChoose() {
+  if (!hasBLE) throw new Error(isIOS ? "Safari di iPhone/iPad belum bisa Bluetooth. Pakai mode Cetak lewat browser, atau buka aplikasi lewat browser Bluefy." : "Browser ini belum mendukung Bluetooth. Pakai Chrome terbaru di Android, atau mode RawBT.");
+  const dev = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: BLE_SVC});
+  await bleAttach(dev); PR.cfg.devId = dev.id; PR.cfg.devName = dev.name || "Printer"; prSave(); refreshPrBadge(); return dev;
+}
+async function bleReconnect() {
+  if (prConnected()) return true;
+  if (PR.dev) { try { await bleAttach(PR.dev); return true; } catch (e) {} }
+  if (navigator.bluetooth?.getDevices && PR.cfg.devId) {
+    try { const d = (await navigator.bluetooth.getDevices()).find(x => x.id === PR.cfg.devId); if (d) { await bleAttach(d); refreshPrBadge(); return true; } } catch (e) {}
+  }
+  return false;
+}
+async function bleWrite(bytes) {
+  const c = PR.ch, n = c.properties.writeWithoutResponse ? 100 : 180;
+  for (let i = 0; i < bytes.length; i += n) {
+    const part = bytes.slice(i, i + n);
+    if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) { await c.writeValueWithoutResponse(part); await new Promise(r => setTimeout(r, 18)); }
+    else await (c.writeValueWithResponse ? c.writeValueWithResponse(part) : c.writeValue(part));
+  }
+}
+function browserPrint(d) {
+  const W = PR.cfg.width === 80 ? 48 : 32, mm = PR.cfg.width === 80 ? 80 : 58;
+  const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0"; document.body.appendChild(f);
+  const copies = Array.from({length: PR.cfg.copies || 1}, () => `<div class="r">${PR.cfg.logo ? `<img src="assets/logo-print.png" alt="">` : ""}<pre>${esc(receiptText(d, W))}</pre></div>`).join("");
+  f.contentDocument.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(d.no)}</title><style>@page{size:${mm}mm auto;margin:0}html,body{margin:0;background:#fff}
+    .r{width:${mm}mm;padding:3mm ${mm === 80 ? 4 : 2}mm 6mm;box-sizing:border-box;page-break-after:always}img{display:block;width:${mm === 80 ? 30 : 24}mm;margin:0 auto 2mm}
+    pre{font:${mm === 80 ? 8.4 : 7.4}pt/1.4 ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace;margin:0;color:#000;white-space:pre}</style></head><body>${copies}</body></html>`);
+  f.contentDocument.close();
+  const go = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast("Gagal membuka dialog cetak.", true); } setTimeout(() => f.remove(), 60000); };
+  const im = f.contentDocument.querySelector("img"); im && !im.complete ? (im.onload = im.onerror = go) : setTimeout(go, 50);
+}
+function b64(bytes) { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+async function printReceipt(d, opts = {}) {
+  const c = PR.cfg;
+  if (c.mode === "none") { if (!opts.silent) printerSheet(); return; }
+  if (c.mode === "print") return browserPrint(d);
+  const one = await escpos(d), bytes = new Uint8Array(one.length * (c.copies || 1));
+  for (let i = 0; i < (c.copies || 1); i++) bytes.set(one, i * one.length);
+  if (c.mode === "rawbt") { location.href = "rawbt:base64," + b64(bytes); return; }
+  if (!(await bleReconnect())) {
+    if (opts.silent) return toast("Printer belum tersambung. Ketuk Cetak nota untuk menyambungkan.", true);
+    await bleChoose();
+  }
+  await bleWrite(bytes); toast("Nota terkirim ke printer.");
+}
+function refreshPrBadge() { const s = prStatus(); $$(".prBadge").forEach(b => { b.className = "pill prBadge " + s.cls; b.textContent = s.t; }); }
+function printerPanel(box, onDone) {
+  const c = PR.cfg, warnIOS = isIOS ? `<p class="small" style="background:var(--tile);border-radius:10px;padding:.6rem .75rem;margin:0">iPhone/iPad: Safari belum bisa Bluetooth langsung. Pakai <b>Cetak lewat browser</b> untuk printer AirPrint, atau buka BST OS di browser <b>Bluefy</b> (App Store) lalu pilih Bluetooth langsung.</p>` : "";
+  box.innerHTML = `<div class="stack" style="gap:.8rem">
+    <div class="head" style="margin:0"><div><b>Printer nota di perangkat ini</b><p class="muted small" style="margin:.15rem 0 0">Pengaturan disimpan di HP/tablet ini saja. Setiap perangkat kasir diatur sendiri.</p></div><span class="prBadge pill"></span></div>
+    ${warnIOS}
+    <label>Cara sambung<select id="prMode">${Object.entries(PR_MODES).map(([k, l]) => `<option value="${k}" ${k === c.mode ? "selected" : ""}>${l}${k === "ble" && !hasBLE ? " (tidak didukung browser ini)" : ""}</option>`).join("")}</select></label>
+    <p class="muted small" id="prHint" style="margin:0"></p>
+    <div class="row"><label>Lebar kertas<select id="prW"><option value="58" ${c.width !== 80 ? "selected" : ""}>58 mm (32 karakter)</option><option value="80" ${c.width === 80 ? "selected" : ""}>80 mm (48 karakter)</option></select></label>
+      <label style="flex:0 1 120px">Rangkap<select id="prCp">${[1, 2, 3].map(n => `<option ${n === (c.copies || 1) ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+    <label>Tulisan bawah nota<input id="prFt" maxlength="64" value="${esc(c.footer || "")}" placeholder="Terima kasih"></label>
+    <label class="chk"><input type="checkbox" id="prAuto" ${c.auto ? "checked" : ""} style="width:auto"> Cetak otomatis setiap selesai bayar</label>
+    <label class="chk"><input type="checkbox" id="prLogo" ${c.logo ? "checked" : ""} style="width:auto"> Cetak logo di atas nota</label>
+    <label class="chk"><input type="checkbox" id="prCut" ${c.cut ? "checked" : ""} style="width:auto"> Potong kertas otomatis (printer dengan auto-cutter)</label>
+    <div class="row"><button class="btn" id="prConn">Sambungkan printer</button><button class="btn pri" id="prTest">Tes cetak</button></div>
+  </div>`;
+  const hint = {none: "Nota hanya tampil di layar.", ble: "Untuk printer thermal Bluetooth (58/80 mm) di Chrome Android, tablet Android, atau laptop. Nyalakan printer, ketuk Sambungkan printer, lalu pilih nama printernya.",
+    rawbt: "Paling cocok untuk printer Bluetooth murah yang tidak muncul di mode Bluetooth langsung. Pasang aplikasi RawBT dari Play Store, pasangkan printer di RawBT sekali, lalu nota dikirim lewat RawBT.",
+    print: "Membuka dialog cetak bawaan. Cocok untuk iPad/iPhone dengan printer AirPrint, printer USB/Wi-Fi di laptop, atau Android yang sudah memasang layanan cetak RawBT."};
+  const sync = () => { const m = $("#prMode", box).value; $("#prHint", box).textContent = hint[m]; $("#prConn", box).hidden = m !== "ble"; $("#prCut", box).closest("label").hidden = m === "print"; refreshPrBadge(); };
+  const read = () => { Object.assign(PR.cfg, {mode: $("#prMode", box).value, width: +$("#prW", box).value, copies: +$("#prCp", box).value, footer: $("#prFt", box).value.trim(),
+    auto: $("#prAuto", box).checked, logo: $("#prLogo", box).checked, cut: $("#prCut", box).checked}); prSave(); sync(); onDone?.(); };
+  box.querySelectorAll("select,input").forEach(i => i.onchange = read);
+  $("#prConn", box).onclick = e => busy(e.currentTarget, async () => { read(); await bleChoose(); toast("Printer tersambung: " + (PR.dev?.name || "printer")); });
+  $("#prTest", box).onclick = e => busy(e.currentTarget, async () => { read();
+    if (PR.cfg.mode === "none") return toast("Pilih cara sambung dulu.", true);
+    await printReceipt({no: "TES-CETAK", time: new Date().toLocaleString("id-ID", {timeZone: TZ}), otype: "dine_in", method: "tunai", cashier: S.me?.full_name || "",
+      loc: locName(S.loc), items: [{qty: 1, name: "Bubur Simpang 3", subtotal: 32000}, {qty: 2, name: "Ekstra telur", subtotal: 14000}], total: 46000, paid: 50000, change: 4000, note: "Tes printer" }); });
+  sync();
+}
+function printerSheet() { const m = modal(`<div class="head"><h3 style="margin:0">Printer nota</h3><button class="btn ghost sm" id="prX">Tutup</button></div><div id="prBox"></div>`); printerPanel($("#prBox", m)); $("#prX", m).onclick = closeModal; }
 
 /* ---------- state ---------- */
 const S = { me: null, role: null, view: "beranda", menu: [], ing: [], settings: {}, staff: [], cart: {}, pay: "tunai", avail: {}, buy: [], ui: {} };
@@ -658,6 +813,7 @@ async function vBeranda(el) {
 const MASCOTS = ["770 620 320 360", "160 560 640 930", "1160 490 740 1040"];
 const mascot = vb => { const [, , w, h] = vb.split(" ").map(Number); return `<svg viewBox="${vb}" style="aspect-ratio:${w}/${h};height:82%;width:auto;max-width:86%" aria-hidden="true"><use href="#bst"/></svg>`; };
 const menuImg = (m, i) => m.image_url ? `<img src="${esc(m.image_url)}" alt="" loading="lazy">` : mascot(MASCOTS[Math.max(0, i ?? S.menu.findIndex(x => x.id === m.id)) % MASCOTS.length]);
+const IC_PRINT = '<svg viewBox="0 0 24 24" style="width:15px;height:15px"><path d="M7 9V3h10v6M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2M7 14h10v7H7z"/></svg>';
 const IC_TRASH = '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 async function vKasir(el) {
   if (needOutlet(el)) return;
@@ -670,7 +826,7 @@ async function vKasir(el) {
       <div class="cats" id="cats"></div>
       <div class="menu-grid" id="menuGrid"></div>
     </div>
-    <div class="panel p-trx"><div class="head" style="margin-bottom:.4rem"><h3>Transaksi hari ini</h3><span class="muted small" id="trxSum"></span></div><div class="tbl" id="trxList"></div></div>
+    <div class="panel p-trx"><div class="head" style="margin-bottom:.4rem"><div><h3>Transaksi hari ini</h3><span class="muted small" id="trxSum"></span></div><button class="btn sm" id="prBtn" title="Atur printer nota">${IC_PRINT}<span class="prBadge pill"></span></button></div><div class="tbl" id="trxList"></div></div>
     <aside class="panel cart">
       <div class="cart-head">
         <h3><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Detail pesanan</h3>
@@ -702,6 +858,8 @@ async function vKasir(el) {
   $("#clearCart").onclick = () => { S.cart = {}; $("#cashIn").value = ""; drawMenu(); drawCart(); };
   $("#payTunai").onclick = () => setPay("tunai"); $("#payQris").onclick = () => setPay("qris");
   $("#payBtn").onclick = doPay;
+  $("#prBtn").onclick = printerSheet; refreshPrBadge();
+  if (PR.cfg.mode === "ble") bleReconnect().then(refreshPrBadge);
   setPay(S.pay);
   await refreshKasir();
 }
@@ -713,11 +871,12 @@ async function refreshKasir() {
   drawMenu(); drawCart();
   const paid = d.sales.filter(x => x.status === "paid");
   $("#trxSum").textContent = `${paid.length} transaksi · ${d.bowls} mangkuk · ${rp(paid.reduce((a, x) => a + Number(x.total), 0))}`;
-  $("#trxList").innerHTML = d.sales.length ? `<table><thead><tr><th>No.</th><th>Jam</th><th>Pesanan</th><th>Bayar</th><th class="num">Total</th>${isAdmin() ? "<th></th>" : ""}</tr></thead><tbody>
+  $("#trxList").innerHTML = d.sales.length ? `<table><thead><tr><th>No.</th><th>Jam</th><th>Pesanan</th><th>Bayar</th><th class="num">Total</th><th></th>${isAdmin() ? "<th></th>" : ""}</tr></thead><tbody>
     ${d.sales.map(x => `<tr><td>${esc(x.sale_no.split("-").pop())}</td><td>${fTime(x.created_at)}</td><td>${x.sale_items.map(i => `${i.qty}× ${esc(i.name)}`).join(", ")}<div class="muted small">${x.order_type === "take_away" ? "Bawa pulang" : "Makan di tempat"} · ${esc(staffName(x.cashier_id))}${x.note ? " · " + esc(x.note) : ""}</div></td>
       <td>${x.status === "void" ? `<span class="pill bad">Batal</span>` : `<span class="pill ${x.payment_method === "qris" ? "ink" : "ok"}">${x.payment_method === "qris" ? "QRIS" : "Tunai"}</span>`}</td>
-      <td class="num">${rp(x.total)}</td>${isAdmin() ? `<td class="num">${x.status === "paid" ? `<button class="btn danger sm" data-void="${x.id}" data-no="${esc(x.sale_no)}">Batalkan</button>` : ""}</td>` : ""}</tr>`).join("")}
+      <td class="num">${rp(x.total)}</td><td class="num"><button class="btn sm" data-pr="${x.id}" title="Cetak ulang nota">${IC_PRINT}</button></td>${isAdmin() ? `<td class="num">${x.status === "paid" ? `<button class="btn danger sm" data-void="${x.id}" data-no="${esc(x.sale_no)}">Batalkan</button>` : ""}</td>` : ""}</tr>`).join("")}
     </tbody></table>` : `<div class="empty">Belum ada transaksi hari ini.</div>`;
+  $$("[data-pr]").forEach(b => b.onclick = () => { const x = d.sales.find(s => s.id === +b.dataset.pr); busy(b, () => printReceipt(receiptData(x, x.sale_items))); });
   $$("[data-void]").forEach(b => b.onclick = () => confirmBox("Batalkan transaksi?", `Transaksi <b>${esc(b.dataset.no)}</b> ditandai batal dan tidak dihitung di laporan.`, "Batalkan transaksi",
     async reason => { await rpc("void_sale", {p_id: +b.dataset.void, p_reason: reason || "-"}); toast("Transaksi dibatalkan."); refreshKasir(); }, {input: "Alasan", danger: true}));
 }
@@ -770,15 +929,18 @@ async function doPay() {
   const over = S.baseAvail != null && bowlsLeft() < 0 ? [1] : [];
   const run = () => busy($("#payBtn"), async () => {
     const items = Object.entries(S.cart).map(([id, n]) => ({menu_item_id: +id, qty: n}));
-    const lines = items.map(i => { const m = S.menu.find(x => x.id === i.menu_item_id); return (`${i.qty} x ${m.name}`).slice(0, 22).padEnd(22) + rp(i.qty * m.price).padStart(12); }).join("\n");
+    const rItems = items.map(i => { const m = S.menu.find(x => x.id === i.menu_item_id); return {qty: i.qty, name: m.name, subtotal: i.qty * Number(m.price)}; });
     const method = S.pay, otype = S.otype, note = S.ui.onote || "";
     const r = await rpc("pos_sale", {p_loc: S.loc, p_items: items, p_payment: method, p_paid: paid, p_order_type: otype, p_note: note || null});
     S.cart = {}; S.ui.onote = ""; $("#oNote").value = ""; $("#cashIn").value = ""; setPay("tunai");
-    const L = "-".repeat(34), C = s => s.padStart(Math.floor((34 + s.length) / 2)).padEnd(34);
+    const rd = {no: r.sale_no, time: new Date().toLocaleString("id-ID", {timeZone: TZ}), otype, method, items: rItems, total: Number(r.total), paid: Number(paid),
+      change: Number(r.change || 0), note, cashier: S.me?.full_name || "", loc: locName(S.loc)};
     const m = modal(`<div class="head"><h3>Pembayaran berhasil</h3><span class="pill ok">${method === "qris" ? "QRIS" : "Tunai"}</span></div>
-      <div class="receipt">${esc(C("BUBUR SIMPANG TIGA"))}\n${esc(C(r.sale_no))}\n${esc(C(new Date().toLocaleString("id-ID", {timeZone: TZ})))}\n${esc(C(otype === "take_away" ? "BAWA PULANG" : "MAKAN DI TEMPAT"))}\n${L}\n${esc(lines)}\n${L}\n${"TOTAL".padEnd(22)}${rp(r.total).padStart(12)}\n${(method === "qris" ? "QRIS" : "TUNAI").padEnd(22)}${rp(paid).padStart(12)}\n${"KEMBALI".padEnd(22)}${rp(r.change).padStart(12)}\n${L}${note ? "\n" + esc(note) : ""}\n${esc(C("Terima kasih"))}</div>
+      <div class="receipt">${esc(receiptText(rd, 32))}</div>
       ${method === "tunai" ? `<div class="total"><span class="muted">Kembalian</span><strong>${rp(r.change)}</strong></div>` : ""}
-      <button class="btn pri block" id="okR">Transaksi baru</button>`);
+      <div class="row"><button class="btn block" id="prR">${IC_PRINT} ${PR.cfg.mode === "none" ? "Atur printer" : "Cetak nota"}</button><button class="btn pri block" id="okR">Transaksi baru</button></div>`);
+    m.querySelector("#prR").onclick = e => busy(e.currentTarget, () => printReceipt(rd));
+    if (PR.cfg.auto && PR.cfg.mode !== "none") printReceipt(rd, {silent: true}).catch(e => toast(errMsg(e), true));
     m.querySelector("#okR").onclick = closeModal;
     await refreshKasir();
   });
@@ -1337,7 +1499,7 @@ async function vAnalitik(el) {
 async function vPengaturan(el) {
   await loadMaster();
   const tab = S.ui.setTab || "umum";
-  const TABS = [["umum", "Umum"], ["menu", "Menu & harga"], ["bahan", "Bahan baku"], ["resep", "Resep (COGS)"], ["staf", "Staf"], ["cadangan", "Cadangan"]];
+  const TABS = [["umum", "Umum"], ["menu", "Menu & harga"], ["bahan", "Bahan baku"], ["resep", "Resep (COGS)"], ["staf", "Staf"], ["printer", "Printer nota"], ["cadangan", "Cadangan"]];
   el.innerHTML = `<div class="head"><div><div class="eyebrow">Owner</div><h2>Pengaturan</h2></div></div>
     <div class="seg" style="grid-auto-flow:row;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));border-radius:14px">${TABS.map(([k, l]) => `<button data-st="${k}" aria-pressed="${k === tab}">${l}</button>`).join("")}</div>
     <div id="setBody" class="stack" style="gap:1rem"></div>`;
@@ -1346,6 +1508,11 @@ async function vPengaturan(el) {
 }
 async function saveSetting(key, value) { await q(SB.from("settings").upsert({key, value, updated_at: new Date().toISOString()})); S.settings[key] = value; }
 const SET = {
+  async printer(box) { box.innerHTML = `<div class="grid2"><div class="panel" id="prSet"></div><div class="panel stack"><h3 style="margin:0">Contoh nota</h3><div class="receipt" id="prPrev"></div>
+    <p class="muted small" style="margin:0">Printer yang cocok: printer thermal 58 mm atau 80 mm dengan Bluetooth (ESC/POS), misalnya merek EPPOS, Panda, Iware, Xprinter, atau printer mini Bluetooth sejenis.</p></div></div>`;
+    const prev = () => { $("#prPrev").textContent = receiptText({no: "PTR-261218-001", time: new Date().toLocaleString("id-ID", {timeZone: TZ}), otype: "dine_in", method: "tunai", cashier: S.me?.full_name || "", loc: locName(S.loc),
+      items: [{qty: 1, name: "Bubur Simpang 3", subtotal: 32000}, {qty: 2, name: "Ekstra telur", subtotal: 14000}], total: 46000, paid: 50000, change: 4000}, PR.cfg.width === 80 ? 48 : 32); };
+    printerPanel($("#prSet"), prev); prev(); },
   async umum(box, re) {
     const o = S.settings.outlet || {}, t = S.settings.targets || {}, c = S.settings.checklists || {opening: [], closing: []};
     box.innerHTML = `<div class="grid2">

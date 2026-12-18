@@ -61,3 +61,13 @@ sw.js                   service worker minimal (tanpa cache)
 assets/                 logo BST (SVG & PNG HD) dan ikon aplikasi
 supabase/functions/     fungsi server admin-staff (arsip; sudah terpasang)
 ```
+
+## Printer nota
+
+Atur di Kasir → tombol printer (atau Pengaturan → Printer nota). Disimpan per perangkat.
+
+- **Bluetooth langsung**: printer thermal ESC/POS 58/80 mm lewat Web Bluetooth (Chrome Android / tablet Android / laptop).
+- **RawBT (Android)**: kirim ESC/POS ke aplikasi RawBT, untuk printer Bluetooth klasik yang tidak muncul di Web Bluetooth.
+- **Cetak lewat browser / AirPrint**: dialog cetak bawaan, untuk iPhone/iPad dan printer USB/Wi-Fi.
+
+Bisa cetak otomatis setelah bayar, cetak ulang dari daftar transaksi, logo, rangkap 1–3, dan potong kertas.
